@@ -16,6 +16,7 @@ from dataclasses import dataclass
 from datetime import datetime
 from typing import Any, Protocol
 
+from bleak import BleakClient
 from bleak.backends.device import BLEDevice
 from bleak.exc import BleakError
 from bleak_retry_connector import BleakClientWithServiceCache, establish_connection
@@ -141,6 +142,7 @@ async def open_session(
     deadline: float | None = None,
     response_timeout: float | None = None,
     remove_bond: RemoveBond | None = None,
+    client_class: type[BleakClient] | None = None,
 ) -> AsyncIterator["ScaleSession"]:
     """Connect with bonding and yield a session; always disconnect afterwards.
 
@@ -162,8 +164,13 @@ async def open_session(
         ends_at = min(ends_at, deadline)
     started = time.monotonic()
     disconnected = asyncio.Event()
+    client: GattClient | None = None
 
-    def on_disconnected(_client: Any) -> None:
+    def on_disconnected(closed: Any) -> None:
+        # A failed attempt can report its disconnect before a successful
+        # retry, even when bleak-retry-connector reuses the same client.
+        if closed is not client or closed.is_connected:
+            return
         _LOGGER.debug(
             "Session with %s: link closed after %.2f s",
             device.address,
@@ -180,7 +187,7 @@ async def open_session(
     try:
         async with asyncio.timeout_at(ends_at):
             try:
-                client = await _connect(device, on_disconnected)
+                client = await _connect(device, on_disconnected, client_class)
             except PairingFailed as err:
                 if remove_bond is None or not await remove_bond():
                     raise
@@ -190,7 +197,9 @@ async def open_session(
                     device.address,
                     err,
                 )
-                client = await _connect(device, on_disconnected)
+                client = await _connect(device, on_disconnected, client_class)
+            if not client.is_connected:
+                raise ConnectionLost("the scale disconnected during connection")
             _LOGGER.debug(
                 "Session with %s: connected and bonded after %.2f s",
                 device.address,
@@ -225,7 +234,9 @@ def _source(device: BLEDevice) -> str:
 
 
 async def _connect(
-    device: BLEDevice, on_disconnected: Callable[[Any], None]
+    device: BLEDevice,
+    on_disconnected: Callable[[Any], None],
+    client_class: type[BleakClient] | None,
 ) -> GattClient:
     # bleak-retry-connector retries, and raises only the last error, which for a
     # failed bond is just "Disconnected": the scale ends the link after a bond
@@ -242,7 +253,7 @@ async def _connect(
 
     try:
         client: GattClient = await establish_connection(
-            RecordingClient,
+            client_class or RecordingClient,
             device,
             device.name or device.address,
             disconnected_callback=on_disconnected,

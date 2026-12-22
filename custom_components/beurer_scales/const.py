@@ -7,6 +7,7 @@ CONF_MODEL = "model"
 
 # Scale options.
 CONF_NOTIFY_UNRECOGNISED = "notify_unrecognised"
+CONF_PROXY_SOURCE = "proxy_source"
 DEFAULT_NOTIFY_UNRECOGNISED = True
 
 # A config subentry per scale user (ADR 0004).

@@ -403,10 +403,12 @@
       "options": {
         "title": "Scale options",
         "data": {
-          "notify_unrecognised": "Notify about unrecognised weigh-ins"
+          "notify_unrecognised": "Notify about unrecognised weigh-ins",
+          "proxy_source": "Bonded ESPHome Bluetooth proxy"
         },
         "data_description": {
-          "notify_unrecognised": "Send a notification when someone steps on the scale and it recognises them as none of its scale users, so they can be added."
+          "notify_unrecognised": "Send a notification when someone steps on the scale and it recognises them as none of its scale users, so they can be added.",
+          "proxy_source": "Select the ESP32 paired with your SBF77. If it is unavailable, the scale waits for the next wake instead of switching adapters."
         }
       },
       "factory_reset": {
@@ -419,6 +421,7 @@
     },
     "abort": {
       "factory_reset_done": "The scale was reset and its scale users are gone. Choose \"Add scale user\" on the scale's page to create the first one again.",
+      "no_esphome_proxy": "Set up an ESPHome Bluetooth proxy before configuring this SBF77.",
       "wake_timeout": "The scale didn't wake up within 3 minutes. Nothing was changed. Start again and step on the scale.",
       "pairing_unsupported": "The Bluetooth adapter or proxy that reached the scale can't pair with it, so nothing was changed. Use an ESPHome Bluetooth proxy, or make the host adapter pairable. If the scale was factory-reset before, the path may still hold its old bond: Home Assistant can remove that only on an ESPHome proxy.",
       "cannot_connect": "Home Assistant couldn't reset the scale. Make sure it is in range, then try again. If the display showed a reset, step on the scale again and add a scale user."

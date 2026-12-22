@@ -54,7 +54,7 @@ from homeassistant.helpers.storage import Store
 from homeassistant.util import dt as dt_util
 
 from .connection import (
-    is_proxy_source,
+    accepts_advertisement,
     session_ended_at,
     session_ended_signal,
     async_hold_scale,
@@ -402,7 +402,7 @@ class ScaleCoordinator:
             )
             newly_reset |= kind is ScaleUserIssue.FACTORY_RESET
             async_raise_scale_user_issue(self.hass, self.entry, subentry, kind)
-        if not newly_reset:
+        if not newly_reset or self.model.name == "SBF77":
             return
         try:
             await session.rebond()
@@ -426,6 +426,8 @@ class ScaleCoordinator:
 
     @callback
     def _async_on_advertisement(self, info: BluetoothServiceInfoBleak) -> None:
+        if not accepts_advertisement(self.entry, info):
+            return
         wake = self.wakes.async_advertisement()
         self._async_log_advertisement(info, wake.elapsed)
         pending = pending_slots(info)
@@ -449,13 +451,7 @@ class ScaleCoordinator:
             or async_scale_held(self.hass, self.address)
         ):
             return
-        # Prefer an ESPHome proxy over any local adapter (hci*, local, usb):
-        # the BLE bond for the SBF77 lives only on the proxy.
-        # NEVER assign self._device from a local adapter.
-        if info.connectable and is_proxy_source(self.hass, info.source):
-            self._device = info.device
-        elif not info.connectable and is_proxy_source(self.hass, info.source):
-            self._device = None
+        self._device = info.device if info.connectable else None
         if pending is None:
             return
         managed = self._managed_slots()
@@ -614,7 +610,7 @@ class ScaleCoordinator:
                 if wake is not None:
                     await async_let_paths_settle(self.hass, wake.started)
                 async with async_open_session(
-                    self.hass, self.address, self.model, device, deadline=deadline
+                    self.hass, self.entry, device, deadline=deadline
                 ) as session:
                     await work(session)
         finally:

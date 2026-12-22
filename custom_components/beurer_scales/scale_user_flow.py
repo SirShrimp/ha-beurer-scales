@@ -426,8 +426,8 @@ class ScaleUserSubentryFlow(ConfigSubentryFlow):
         slot = int(subentry.data[CONF_SLOT])
         address: str = entry.data[CONF_ADDRESS]
         async with async_hold_scale(self.hass, address):
-            await async_wait_for_wake(self.hass, address)
-            async with async_open_session(self.hass, address, self._model()) as session:
+            await async_wait_for_wake(self.hass, entry)
+            async with async_open_session(self.hass, entry) as session:
                 # Consent releases the slot's stored readings (§3).
                 result = await session.sync(
                     slot, int(subentry.data[CONF_CONSENT_CODE]), dt_util.now()
@@ -507,11 +507,12 @@ class ScaleUserSubentryFlow(ConfigSubentryFlow):
 
     async def _async_adopt(self) -> UserListEntry:
         """Wait for the wake, then check that the slot exists and the code works."""
-        address: str = self._get_entry().data[CONF_ADDRESS]
+        entry = self._get_entry()
+        address: str = entry.data[CONF_ADDRESS]
         slot = int(self._input[CONF_SLOT])
         async with async_hold_scale(self.hass, address):
-            await async_wait_for_wake(self.hass, address)
-            async with async_open_session(self.hass, address, self._model()) as session:
+            await async_wait_for_wake(self.hass, entry)
+            async with async_open_session(self.hass, entry) as session:
                 # The scale answers a wrong code and a missing slot alike (§9.4b);
                 # the user list, which needs no consent, tells them apart.
                 users = await session.read_user_list()
@@ -532,14 +533,14 @@ class ScaleUserSubentryFlow(ConfigSubentryFlow):
         deletes the scale user on the scale again before the session disconnects.
         """
         assert self._new_profile is not None
-        address: str = self._get_entry().data[CONF_ADDRESS]
+        entry = self._get_entry()
+        address: str = entry.data[CONF_ADDRESS]
         async with async_hold_scale(self.hass, address):
-            await async_wait_for_wake(self.hass, address)
+            await async_wait_for_wake(self.hass, entry)
             self._sync_start = dt_util.now()
             async with async_open_session(
                 self.hass,
-                address,
-                self._model(),
+                entry,
                 session_timeout=_create_session_timeout(),
             ) as session:
                 self._connected_event.set()

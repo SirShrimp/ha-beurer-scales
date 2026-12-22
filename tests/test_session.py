@@ -28,6 +28,30 @@ def scale(fake_scale: FakeScale) -> FakeScale:
     return fake_scale
 
 
+async def test_disconnect_from_failed_attempt_does_not_close_the_retried_session(
+    scale: FakeScale, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A failed connection can signal a disconnect before a successful retry."""
+
+    async def connect_after_retry(device, *args, disconnected_callback, **kwargs):
+        client = await scale.establish_connection(
+            device,
+            *args,
+            disconnected_callback=disconnected_callback,
+            **kwargs,
+        )
+        disconnected_callback(client)
+        return client
+
+    monkeypatch.setattr(
+        "custom_components.beurer_scales.protocol.session.establish_connection",
+        connect_after_retry,
+    )
+    async with open_session(scale.ble_device, BF450) as session:
+        assert not session._disconnected.is_set()
+        assert await session.read_user_list() == []
+
+
 async def test_user_list_holds_every_scale_user(scale: FakeScale) -> None:
     """Reading the user list needs no consent and returns each slot's profile."""
     scale.add_user(slot=1, consent_code=1234)

@@ -12,10 +12,9 @@ from homeassistant.core import HomeAssistant
 
 from .bond import async_remove_bond
 from .connection import async_hold_scale, async_open_session, async_wait_for_wake
-from .const import CONF_MODEL, SUBENTRY_SCALE_USER
+from .const import SUBENTRY_SCALE_USER
 from .coordinator import ScaleCoordinator
 from .protocol.errors import ScaleConnectionError
-from .protocol.models import model_by_name
 from .repairs import async_delete_deletion_issue
 
 
@@ -27,13 +26,12 @@ async def async_factory_reset_scale(hass: HomeAssistant, entry: ConfigEntry) -> 
     carried the reset. Holds the scale from the wait through the end.
     """
     address: str = entry.data[CONF_ADDRESS]
-    model = model_by_name(entry.data[CONF_MODEL])
     async with async_hold_scale(hass, address):
-        await async_wait_for_wake(hass, address)
+        await async_wait_for_wake(hass, entry)
         device = async_ble_device_from_address(hass, address, connectable=True)
         if device is None:
             raise ScaleConnectionError(f"no connectable Bluetooth path to {address}")
-        async with async_open_session(hass, address, model, device=device) as session:
+        async with async_open_session(hass, entry, device=device) as session:
             await session.factory_reset()
         # Best effort: where the path can't drop its bond (a local adapter), the
         # next connect's pairing failure explains what to do.

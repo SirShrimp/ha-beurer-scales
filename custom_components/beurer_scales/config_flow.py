@@ -19,10 +19,11 @@ from homeassistant.const import CONF_ADDRESS
 from homeassistant.core import callback
 from homeassistant.helpers.selector import BooleanSelector
 
-from .connection import WakeTimeout
+from .connection import WakeTimeout, esphome_proxies
 from .const import (
     CONF_MODEL,
     CONF_NOTIFY_UNRECOGNISED,
+    CONF_PROXY_SOURCE,
     DEFAULT_NOTIFY_UNRECOGNISED,
     DOMAIN,
     MANUFACTURER,
@@ -190,15 +191,24 @@ class BeurerScalesOptionsFlow(OptionsFlow):
         notify = self.config_entry.options.get(
             CONF_NOTIFY_UNRECOGNISED, DEFAULT_NOTIFY_UNRECOGNISED
         )
+        fields: dict[Any, Any] = {
+            probatio.Required(
+                CONF_NOTIFY_UNRECOGNISED, default=notify
+            ): BooleanSelector()
+        }
+        if self.config_entry.data[CONF_MODEL] == "SBF77":
+            proxies = esphome_proxies(self.hass)
+            if not proxies:
+                return self.async_abort(reason="no_esphome_proxy")
+            source = self.config_entry.options.get(CONF_PROXY_SOURCE)
+            key = (
+                probatio.Required(CONF_PROXY_SOURCE, default=source)
+                if source in proxies
+                else probatio.Required(CONF_PROXY_SOURCE)
+            )
+            fields[key] = probatio.In(proxies)
         return self.async_show_form(
-            step_id="options",
-            data_schema=probatio.Schema(
-                {
-                    probatio.Required(
-                        CONF_NOTIFY_UNRECOGNISED, default=notify
-                    ): BooleanSelector()
-                }
-            ),
+            step_id="options", data_schema=probatio.Schema(fields)
         )
 
     async def async_step_factory_reset(

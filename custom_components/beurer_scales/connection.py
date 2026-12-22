@@ -14,23 +14,31 @@ from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from datetime import datetime
 from functools import partial
+from typing import Any, override
 
+from bleak import BleakClient
 from bleak.backends.device import BLEDevice
-
+from bleak.exc import BleakError
+from bleak_retry_connector import device_source
+from habluetooth.manager import BluetoothManager
+from habluetooth.usage import HaBleakClientWithServiceCache
+from habluetooth.wrappers import _HaWrappedBleakBackend
 from homeassistant.components.bluetooth import (
     BluetoothServiceInfoBleak,
     async_ble_device_from_address,
     async_register_advertisement_callback,
     async_scanner_devices_by_address,
 )
+from homeassistant.config_entries import ConfigEntry
+from homeassistant.const import CONF_ADDRESS
 from homeassistant.core import HomeAssistant, callback
 from homeassistant.helpers.dispatcher import async_dispatcher_send
 from homeassistant.helpers.event import async_call_later
 
 from .bond import async_remove_bond
-from .const import DOMAIN
+from .const import CONF_MODEL, CONF_PROXY_SOURCE, DOMAIN
 from .protocol.errors import ScaleConnectionError
-from .protocol.models import ScaleModel
+from .protocol.models import model_by_name
 from .protocol.session import ScaleSession, open_session
 
 _LOGGER = logging.getLogger(__name__)
@@ -43,102 +51,63 @@ WAKE_TIMEOUT = 180
 PATH_SETTLE = 1.5
 
 
-ESPHOME_DOMAIN = "esphome"
-BLUETOOTH_DOMAIN = "bluetooth"
+def esphome_proxies(hass: HomeAssistant) -> dict[str, str]:
+    """Configured ESPHome scanners, including offline ones, keyed by BLE MAC."""
+    return {
+        entry.unique_id.upper(): entry.title
+        for entry in hass.config_entries.async_entries("bluetooth")
+        if entry.unique_id and entry.data.get("source_domain") == "esphome"
+    }
 
 
-def esphome_proxy_sources(hass: HomeAssistant) -> set[str]:
-    """Return the set of known ESPHome Bluetooth proxy MAC addresses."""
-    sources: set[str] = set()
-    for entry in hass.config_entries.async_entries(ESPHOME_DOMAIN):
-        data = getattr(entry, "runtime_data", None)
-        info = getattr(data, "device_info", None)
-        if info is not None:
-            for mac in (info.bluetooth_mac_address, info.mac_address):
-                if mac:
-                    sources.add(mac.strip().upper())
-    return sources
-
-
-def is_local_source(hass: HomeAssistant | None, source: str | None) -> bool:
-    """Return True when source is a local Bluetooth adapter on the HA host."""
-    if not source:
+def accepts_advertisement(
+    entry: ConfigEntry[Any], info: BluetoothServiceInfoBleak
+) -> bool:
+    """Only the SBF77 requires a specific, manually bonded proxy."""
+    if entry.data[CONF_MODEL] != "SBF77":
         return True
-    s = source.strip()
-    s_lower = s.lower()
-    # Common local adapter names/prefixes on Linux, Raspberry Pi, macOS, Windows, USB:
-    # "local", "hci0", "hci1", "usb...", "/dev/...", etc.
-    if (
-        s_lower == "local"
-        or s_lower.startswith("hci")
-        or s_lower.startswith("usb")
-        or s_lower.startswith("/dev/")
-    ):
-        return True
-    if hass is not None:
-        for entry in hass.config_entries.async_entries(BLUETOOTH_DOMAIN):
-            if entry.unique_id and s_lower == entry.unique_id.strip().lower():
-                return True
-            adapter = entry.data.get("adapter")
-            if adapter and s_lower == str(adapter).strip().lower():
-                return True
-    return False
-
-
-def is_proxy_source(hass: HomeAssistant, source: str | None) -> bool:
-    """Return True when source is an authorized remote proxy (e.g. ESPHome).
-
-    Local host adapters (hci*, local, usb) are strictly excluded.
-    If ESPHome proxies are registered in Home Assistant, the source
-    must match one of them.
-    """
-    if not source or is_local_source(hass, source):
-        return False
-    esphome_macs = esphome_proxy_sources(hass)
-    if esphome_macs:
-        return source.strip().upper() in esphome_macs
-    return True
-
-
-def _is_local_adapter(info: BluetoothServiceInfoBleak) -> bool:
-    """Return True when the advertisement came from a local Bluetooth adapter."""
-    return is_local_source(None, info.source)
-
-
-def _device_source(device: BLEDevice) -> str | None:
-    """The source string from a BLEDevice's details dict, if present."""
-    details = device.details
-    if isinstance(details, dict) and (source := details.get("source")):
-        return str(source)
-    return None
-
-
-@callback
-def async_ble_device_for_scale(
-    hass: HomeAssistant, address: str
-) -> BLEDevice | None:
-    """Return the best connectable BLEDevice for *address*, strictly requiring a
-    remote proxy over any local adapter.
-
-    For scales like the SBF77 that require bonding on an ESPHome proxy, the local
-    adapter's path (hci*, local, usb) is strictly ignored to prevent triggering
-    PIN prompts or invalidating the existing bond.
-    """
-    for scanner_device in async_scanner_devices_by_address(
-        hass, address, connectable=True
-    ):
-        source = getattr(scanner_device.scanner, "source", None) or ""
-        device = scanner_device.ble_device
-        if device is None:
-            continue
-        if is_proxy_source(hass, source):
-            return device
-
-    _LOGGER.debug(
-        "No connectable proxy path found for %s (local adapters like hci* are excluded)",
-        address,
+    return info.connectable and info.source.upper() == entry.options.get(
+        CONF_PROXY_SOURCE
     )
-    return None
+
+
+def _pinned_source(hass: HomeAssistant, entry: ConfigEntry[Any]) -> str:
+    """Require an explicit choice; availability must never change the choice."""
+    source: str | None = entry.options.get(CONF_PROXY_SOURCE)
+    if source is None or source not in esphome_proxies(hass):
+        raise ScaleConnectionError("Select the bonded ESPHome proxy in scale options")
+    return source
+
+
+def _proxy_client(address: str, source: str) -> type[BleakClient]:
+    """Constrain HA's backend selection on every attempt, not just discovery.
+
+    HA normally discards the supplied BLEDevice and ranks all scanners again.
+    Keep HA's slot accounting and disconnect handling, overriding only the
+    selection hook for this session. Never patch the global Bluetooth manager.
+    """
+
+    class ProxyClient(HaBleakClientWithServiceCache):
+        @override
+        def _async_get_best_available_backend_and_device(
+            self, manager: BluetoothManager
+        ) -> _HaWrappedBleakBackend:
+            for path in manager.async_scanner_devices_by_address(address, True):
+                scanner = path.scanner
+                if scanner.source.upper() != source or not scanner.connector:
+                    continue
+                # A missing device source would select the local platform backend.
+                if (device_source(path.ble_device) or "").upper() != source:
+                    continue
+                backend = self._async_get_backend_for_ble_device(
+                    manager, scanner, path.ble_device
+                )
+                if backend is not None:
+                    _LOGGER.debug("SBF77 %s: connecting only via %s", address, source)
+                    return backend
+            raise BleakError(f"Bonded ESPHome proxy {source} unavailable for {address}")
+
+    return ProxyClient
 
 
 _LOCKS = "scale_locks"
@@ -194,20 +163,17 @@ async def async_hold_scale(hass: HomeAssistant, address: str) -> AsyncIterator[N
 
 
 async def async_wait_for_wake(
-    hass: HomeAssistant, address: str, timeout: float = WAKE_TIMEOUT
+    hass: HomeAssistant, entry: ConfigEntry[Any], timeout: float = WAKE_TIMEOUT
 ) -> None:
-    """Return at the scale's next advertisement from a proxy; raise WakeTimeout
-    after `timeout`.
-
-    A sleeping scale doesn't advertise, so any proxy advertisement means it is
-    awake. Advertisements arriving via local adapters (hci*, local, usb) are
-    ignored so that the scale's bond on the proxy is not disturbed.
-    """
+    """Wait for a wake on a path this scale can use."""
+    address = entry.data[CONF_ADDRESS]
+    if entry.data[CONF_MODEL] == "SBF77":
+        _pinned_source(hass, entry)
     woke: asyncio.Future[None] = hass.loop.create_future()
 
     @callback
     def on_advertisement(info: BluetoothServiceInfoBleak) -> None:
-        if not woke.done() and is_proxy_source(hass, info.source):
+        if not woke.done() and accepts_advertisement(entry, info):
             woke.set_result(None)
 
     @callback
@@ -240,38 +206,55 @@ async def async_let_paths_settle(hass: HomeAssistant, woke_at: float) -> None:
 @asynccontextmanager
 async def async_open_session(
     hass: HomeAssistant,
-    address: str,
-    model: ScaleModel,
+    entry: ConfigEntry[Any],
     device: BLEDevice | None = None,
     session_timeout: float | None = None,
     deadline: float | None = None,
 ) -> AsyncIterator[ScaleSession]:
-    """Connect to an awake scale through an authorized proxy path; always disconnect.
+    """Connect to an awake scale through any connectable path; always disconnect.
 
-    Pass `device` from a connectable proxy advertisement that is being handled right
-    now. If device came from a local adapter (hci*, local, usb), it is rejected
-    and a proxy path is resolved instead.
+    Pass `device` from a connectable advertisement that is being handled right
+    now: HA hasn't recorded it yet. `session_timeout` replaces the default budget
+    that fits the wake window, for sessions that keep the scale awake (teaching).
+    `deadline` (event loop time) ends the session earlier, for work that starts
+    late in a wake.
 
-    For the SBF77, automatic unpairing on failed connection is disabled so that
-    a transient connection error cannot wipe the manual passkey bond on the ESP.
+    A failed bond can be renewed on other models, but the SBF77's manual
+    passkey bond must survive failed connection attempts.
     """
-    if device is None or is_local_source(hass, _device_source(device)):
-        device = async_ble_device_for_scale(hass, address)
+    address = entry.data[CONF_ADDRESS]
+    model = model_by_name(entry.data[CONF_MODEL])
+    client_class = None
+    if model.name == "SBF77":
+        source = _pinned_source(hass, entry)
+        client_class = _proxy_client(address, source)
+        device = next(
+            (
+                path.ble_device
+                for path in async_scanner_devices_by_address(
+                    hass, address, connectable=True
+                )
+                if path.scanner.source.upper() == source and path.scanner.connector
+            ),
+            None,
+        )
+    elif device is None:
+        device = async_ble_device_from_address(hass, address, connectable=True)
     if device is None:
-        raise ScaleConnectionError(f"no connectable proxy path to {address}")
+        raise ScaleConnectionError(f"no connectable Bluetooth path to {address}")
     opened = False
     try:
-        remove_bond = (
-            None
-            if model.name == "SBF77"
-            else partial(async_remove_bond, hass, device)
-        )
         async with open_session(
             device,
             model,
             session_timeout=session_timeout,
             deadline=deadline,
-            remove_bond=remove_bond,
+            client_class=client_class,
+            remove_bond=(
+                None
+                if model.name == "SBF77"
+                else partial(async_remove_bond, hass, device)
+            ),
         ) as session:
             opened = True
             yield session

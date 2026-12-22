@@ -17,6 +17,8 @@ from pytest_homeassistant_custom_component.common import (
     async_fire_time_changed,
 )
 
+from custom_components.beurer_scales.connection import async_open_session
+
 from . import frames
 from .conftest import (
     SWAPPED_WEIGHT_SCALE_UUID,
@@ -135,16 +137,21 @@ async def test_a_late_appended_slot_syncs_after_the_wake_window(
     """A fresh weigh-in during the post-disconnect tail gets a new session budget."""
     scale = anna_pending_before
     scale.users[2].stored_readings.clear()
-    await load_anna(hass)
+    entry = await load_anna(hass)
+    scale.wake()
+    async with async_open_session(hass, entry, scale.ble_device):
+        pass
+
     await wake_scale(hass, scale)
     await stay_awake(hass, freezer, scale, 48)
+    assert scale.connection_attempts == 1
 
     anna_weighs_in(scale)
     scale.finish_weigh_in()
     await inject_advertisement(hass, scan_response(scale))
 
     assert state(hass, WEIGHT).state == "78.4"
-    assert scale.connection_attempts == 1
+    assert scale.connection_attempts == 2
 
 
 async def test_a_slot_list_merged_into_an_advertisement_is_not_trusted(

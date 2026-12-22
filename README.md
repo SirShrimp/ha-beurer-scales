@@ -13,11 +13,10 @@ The integration supports the BF600 family of Beurer scales.
 | Status | Models |
 |---|---|
 | Verified | BF450, BF451 |
-| Untested | BF105, BF1000, BF405, BF500, BF600, BF720, BF722, BF850, BF880, BF915, BF950, BF980, BF990, GS435, SBF77, SRBF1 |
+| Hardware-tested with an ESPHome proxy | SBF77 |
+| Untested | BF105, BF1000, BF405, BF500, BF600, BF720, BF722, BF850, BF880, BF915, BF950, BF980, BF990, GS435, SRBF1 |
 
 Home Assistant discovers untested models too, and setup warns you that the model hasn't been tested. Each model only gets the sensors it actually measures (the GS435, for example, only measures weight). Known gaps: the BF990's extra body-composition frames aren't decoded yet, and the firmware workaround for the "108.8 kg" weight error of the BF720, BF722 and BF950 isn't implemented. The BF700/BF710 family isn't supported.
-
-The Silvercrest SBF77 is included as an untested model based on its captured GATT profile and OpenScale's BF950 mapping. Pairing and live measurement sync in Home Assistant have not yet been verified.
 
 ## Requirements
 
@@ -40,6 +39,14 @@ The Silvercrest SBF77 is included as an untested model based on its captured GAT
 Step on the scale once. Home Assistant discovers it and offers to set it up; confirm it. You can also add it under **Settings → Devices & services → Add integration → Beurer Scales**, which lists the Beurer scales Home Assistant has seen nearby.
 
 Setting up the scale doesn't connect to it, so the scale doesn't need to be awake. The scale gets its own device with a **Battery** sensor and a **Last sync** sensor and a **Pending deletions** sensor (both diagnostic). Then add scale users.
+
+### Silvercrest SBF77
+
+The SBF77 uses the BF950-compatible profile and requires a fixed ESPHome Bluetooth proxy. Pairing and repeated weigh-ins were tested with an ESP32-C3 running ESPHome 2026.12.2; the setup flow still displays the untested-model warning. Older ESPHome firmware can request a new PIN after a successful reconnect.
+
+1. Copy the [ESPHome gateway example](docs/examples/sbf77-bluetooth-proxy.yaml) into ESPHome Builder. Set `wifi_ssid`, `wifi_password`, `sbf77_api_encryption_key`, and `sbf77_mac_address` in ESPHome's private `secrets.yaml`. The last value is the **scale's** Bluetooth address. Install the firmware on an ESP32-C3 or adjust the board settings for your ESP32. If updating an existing gateway, follow [ESPHome's instructions for enabling OTA encryption](https://esphome.io/components/ota/esphome/#enabling-encryption-on-an-existing-device).
+2. Add the ESPHome device to Home Assistant. Under the SBF77's **Configure → Scale options**, select that gateway as **Bonded ESPHome Bluetooth proxy**. Home Assistant does not fall back to another adapter for this scale.
+3. Add or adopt a scale user and step on the scale when prompted. If the scale displays a **six-digit Bluetooth PIN**, enter it in the gateway's **SBF77 Passkey** entity. This is separate from the scale user's four-digit consent code. Leave the manual client disconnected during normal use and let the display go dark before the next weigh-in.
 
 ## Scale users
 
